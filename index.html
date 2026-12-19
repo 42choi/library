@@ -32,8 +32,22 @@
     <!-- 추가 -->
     <section id="tab-add" class="tab">
       <h1>추가</h1>
-      <p class="muted">바코드 등록(4단계)과 CSV 일괄 불러오기(5단계)는 곧 추가됩니다. 지금은 직접 입력할 수 있어요.</p>
+      <button type="button" id="scan-btn" class="primary big">📷 바코드 스캔</button>
+      <div class="row isbn-row">
+        <input id="isbn-input" inputmode="numeric" placeholder="ISBN 직접 입력 (13자리)" autocomplete="off">
+        <button type="button" id="isbn-lookup" class="secondary">조회</button>
+      </div>
+      <p id="lookup-msg" class="muted small"></p>
+
+      <div id="dup-box" class="dup hidden">
+        <div id="dup-text"></div>
+        <button type="button" id="dup-plus" class="primary">보유 권수 +1</button>
+        <button type="button" id="dup-new" class="secondary">다른 책이에요, 새로 추가</button>
+        <button type="button" id="dup-cancel" class="secondary">취소</button>
+      </div>
+
       <form id="add-form" class="form">
+        <div id="add-cover" class="add-cover hidden"></div>
         <label>제목 *<input name="title" required></label>
         <label>작가<input name="author" placeholder="여러 명은 ' · '로 구분"></label>
         <label>출판사<input name="publisher"></label>
@@ -41,14 +55,18 @@
           <label class="grow">시리즈<input name="series"></label>
           <label class="narrow">번호<input name="series_no" inputmode="numeric"></label>
         </div>
-        <label>카테고리<input name="category" list="category-options"></label>
+        <label>카테고리<input name="category" list="category-options"><span id="category-path" class="hint"></span></label>
         <datalist id="category-options"></datalist>
         <div class="row">
           <label class="grow">ISBN<input name="isbn13" inputmode="numeric"></label>
           <label class="narrow">권수<input name="copies" inputmode="numeric" value="1"></label>
         </div>
+        <input type="hidden" name="cover_url">
         <button type="submit" class="primary">저장</button>
+        <button type="button" id="add-clear" class="secondary">비우기</button>
       </form>
+      <p class="muted small">CSV 일괄 불러오기는 5단계에서 추가됩니다.</p>
+      <p class="credit">도서 DB 제공: <a href="https://www.aladin.co.kr" target="_blank" rel="noopener">알라딘 인터넷서점(www.aladin.co.kr)</a></p>
     </section>
 
     <!-- 설정 -->
@@ -77,6 +95,14 @@
       <button class="close" id="detail-close" aria-label="닫기">✕</button>
       <div id="detail-content"></div>
     </div>
+  </div>
+
+  <!-- 바코드 스캐너 -->
+  <div id="scanner" class="scanner hidden">
+    <video id="scan-video" playsinline muted autoplay></video>
+    <div class="scan-guide"></div>
+    <p class="scan-help">뒤표지 바코드를 가로로 네모 안에 맞춰 주세요</p>
+    <button type="button" id="scan-cancel" class="scan-cancel">닫기</button>
   </div>
 
   <div id="toast" class="toast hidden"></div>

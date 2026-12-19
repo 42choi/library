@@ -99,8 +99,8 @@
       answer.innerHTML = `있음 ${totalCopies(found)}권${found.length > 1 ? `<span class="sub">${found.length}종류</span>` : ''}`;
     } else {
       answer.className = 'answer no';
-      answer.innerHTML = `없음<br><button type="button" id="go-add">추가하기</button>`;
-      $('#go-add').onclick = () => { showTab('add'); $('#add-form [name=title]').value = q; };
+      answer.innerHTML = `없음<br><button type="button" id="go-add">바코드로 추가</button>`;
+      $('#go-add').onclick = () => { showTab('add'); clearAdd(); $('#add-form [name=title]').value = q; startScan(); };
     }
     list.innerHTML = found.slice(0, 200).map(bookItem).join('');
   }
@@ -194,22 +194,156 @@
   });
   $('#refresh-btn').onclick = () => refresh(true);
 
+  // ---------- 추가: 바코드 스캔 · ISBN 조회 · 저장 (4단계) ----------
   const af = $('#add-form');
+  let apiCategory = '';      // 도서 API가 준 카테고리(사용자가 바꾸면 manual로 저장)
+  let dupTarget = null;      // 중복으로 감지된 기존 책
+
+  function clearAdd() {
+    af.reset(); af.copies.value = 1; af.cover_url.value = '';
+    apiCategory = ''; dupTarget = null;
+    $('#add-cover').classList.add('hidden'); $('#add-cover').innerHTML = '';
+    $('#category-path').textContent = '';
+    $('#dup-box').classList.add('hidden');
+    $('#lookup-msg').textContent = '';
+    $('#isbn-input').value = '';
+  }
+
+  function fillForm(b) {
+    ['title', 'author', 'publisher', 'series', 'series_no', 'category', 'isbn13', 'cover_url'].forEach(k => {
+      if (b[k] !== undefined && b[k] !== '') af[k].value = b[k];
+    });
+    apiCategory = b.category || '';
+    $('#category-path').textContent = b.category_path ? `분류: ${b.category_path}` : '';
+    const c = $('#add-cover');
+    if (b.cover_url) { c.innerHTML = `<img src="${esc(b.cover_url)}" alt="">`; c.classList.remove('hidden'); }
+    else c.classList.add('hidden');
+  }
+
+  function showDup(b, reason) {
+    dupTarget = b;
+    $('#dup-text').innerHTML = `<b>이미 있음</b> (${esc(reason)})<br>'${esc(b.title)}' · ${esc(b.author)} · 지금 <b>${Number(b.copies) || 1}권</b><br>보유 권수를 늘릴까요?`;
+    $('#dup-box').classList.remove('hidden');
+    $('#dup-box').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  const isbnDigits = (s) => String(s || '').replace(/[^0-9Xx]/g, '').toUpperCase();
+  function validIsbn13(s) {
+    if (!/^97[89]\d{10}$/.test(s)) return false;
+    const sum = [...s.slice(0, 12)].reduce((a, d, i) => a + Number(d) * (i % 2 ? 3 : 1), 0);
+    return (10 - (sum % 10)) % 10 === Number(s[12]);
+  }
+
+  async function lookup(raw) {
+    const isbn = isbnDigits(raw);
+    if (isbn.length !== 13 && isbn.length !== 10) return toast('ISBN 13자리를 입력하세요');
+    const keepTitle = af.title.value;
+    clearAdd();
+    $('#isbn-input').value = isbn;
+    af.isbn13.value = isbn;
+    const existing = books.find(b => b.isbn13 && b.isbn13 === isbn);
+    if (existing) { showDup(existing, '같은 ISBN'); return; }
+    const msg = $('#lookup-msg');
+    msg.textContent = '도서 정보를 찾는 중…';
+    $('#isbn-lookup').disabled = true;
+    try {
+      const r = await api('lookupIsbn', { isbn });
+      if (r.found) {
+        fillForm(r.book);
+        msg.textContent = `${r.source === 'nl' ? '국립중앙도서관' : '알라딘'}에서 찾았어요. 확인 후 저장을 누르세요.`;
+        const same = books.find(b => norm(b.title) === norm(r.book.title) && norm(b.author) === norm(r.book.author));
+        if (same) showDup(same, '같은 제목·작가');
+      } else {
+        if (keepTitle) af.title.value = keepTitle;
+        msg.textContent = '도서 정보를 찾지 못했어요. 아래에 직접 입력해 주세요.';
+        af.title.focus();
+      }
+    } catch (e) {
+      msg.textContent = '조회 실패: ' + e.message;
+    }
+    $('#isbn-lookup').disabled = false;
+  }
+
+  $('#isbn-lookup').onclick = () => lookup($('#isbn-input').value);
+  $('#isbn-input').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); lookup(e.target.value); } });
+  $('#add-clear').onclick = clearAdd;
+  $('#dup-cancel').onclick = clearAdd;
+  $('#dup-new').onclick = () => { $('#dup-box').classList.add('hidden'); dupTarget = null; af.dataset.forceNew = '1'; };
+  $('#dup-plus').onclick = async () => {
+    const b = dupTarget; if (!b) return;
+    const btn = $('#dup-plus'); btn.disabled = true;
+    try {
+      const { book } = await api('update', { id: b.id, fields: { copies: (Number(b.copies) || 1) + 1 } });
+      Object.assign(b, book); save(LS.books, books); renderAll();
+      toast(`'${b.title}' ${book.copies}권이 됐어요`);
+      clearAdd(); window.scrollTo(0, 0);
+    } catch (e) { toast(e.message); }
+    btn.disabled = false;
+  };
+
   af.addEventListener('submit', async e => {
     e.preventDefault();
     const book = Object.fromEntries(new FormData(af).entries());
-    const isbn = book.isbn13.replace(/[^0-9]/g, '');
-    const dup = books.find(b => (isbn && b.isbn13 === isbn) || (norm(b.title) === norm(book.title) && norm(b.author) === norm(book.author)));
-    if (dup && !confirm(`이미 있음: '${dup.title}' (${dup.copies}권)\n그래도 새로 추가할까요? (보유 권수를 늘리려면 취소 후 검색에서 책을 눌러 +1권)`)) return;
-    const btn = af.querySelector('button'); btn.disabled = true;
+    book.isbn13 = isbnDigits(book.isbn13);
+    book.category_source = book.category ? (apiCategory && book.category === apiCategory ? 'api' : 'manual') : '';
+    if (!af.dataset.forceNew) {
+      const dup = books.find(b => (book.isbn13 && b.isbn13 === book.isbn13)
+        || (norm(b.title) === norm(book.title) && norm(b.author) === norm(book.author)));
+      if (dup) { showDup(dup, dup.isbn13 && dup.isbn13 === book.isbn13 ? '같은 ISBN' : '같은 제목·작가'); return; }
+    }
+    const btn = af.querySelector('button[type=submit]'); btn.disabled = true;
     try {
       const { book: saved } = await api('add', { book });
       books.push(saved); save(LS.books, books); renderAll();
-      af.reset(); af.copies.value = 1;
+      clearAdd(); delete af.dataset.forceNew;
+      window.scrollTo(0, 0);
       toast(`'${saved.title}' 저장했어요`);
     } catch (err) { toast(err.message); }
     btn.disabled = false;
   });
+
+  // 카메라로 EAN-13(ISBN) 읽기. 라이브러리(약 440KB)는 처음 스캔할 때만 불러옵니다.
+  let scanControls = null;
+  function loadZxing() {
+    if (window.ZXingBrowser) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const sc = document.createElement('script');
+      sc.src = 'vendor/zxing-browser.min.js';
+      sc.onload = resolve; sc.onerror = () => reject(new Error('바코드 인식 모듈을 불러오지 못했어요'));
+      document.head.appendChild(sc);
+    });
+  }
+  async function startScan() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return toast('이 브라우저는 카메라를 쓸 수 없어요. ISBN을 직접 입력하세요.');
+    $('#scanner').classList.remove('hidden');
+    try {
+      await loadZxing();
+      const reader = new ZXingBrowser.BrowserMultiFormatOneDReader();
+      scanControls = await reader.decodeFromConstraints(
+        { audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } },
+        $('#scan-video'),
+        (result) => {
+          if (!result) return;
+          const text = result.getText();
+          if (!validIsbn13(text)) return; // 가격 바코드(부가기호) 등은 무시
+          stopScan();
+          if (navigator.vibrate) navigator.vibrate(80);
+          lookup(text);
+        });
+    } catch (e) {
+      stopScan();
+      const denied = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
+      toast(denied ? '카메라 권한이 필요해요. 설정 > 앱 > Safari > 카메라에서 허용해 주세요.' : (e.message || '카메라를 열지 못했어요'));
+    }
+  }
+  function stopScan() {
+    try { scanControls && scanControls.stop(); } catch (e) {}
+    scanControls = null;
+    $('#scanner').classList.add('hidden');
+  }
+  $('#scan-btn').onclick = startScan;
+  $('#scan-cancel').onclick = stopScan;
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stopScan(); });
 
   // ---------- 시작 ----------
   renderAll();
