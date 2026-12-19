@@ -250,7 +250,8 @@
       const r = await api('lookupIsbn', { isbn });
       if (r.found) {
         fillForm(r.book);
-        msg.textContent = `${r.source === 'nl' ? '국립중앙도서관' : '알라딘'}에서 찾았어요. 확인 후 저장을 누르세요.`;
+        const names = { kakao: '카카오', nl: '국립중앙도서관' };
+        msg.textContent = `${r.source.split('+').map(x => names[x] || x).join('·')}에서 찾았어요. 확인 후 저장을 누르세요.`;
         const same = books.find(b => norm(b.title) === norm(r.book.title) && norm(b.author) === norm(r.book.author));
         if (same) showDup(same, '같은 제목·작가');
       } else {

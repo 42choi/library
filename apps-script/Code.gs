@@ -4,10 +4,10 @@
  * 이 코드는 구글 시트의 [확장 프로그램 > Apps Script]에 붙여 넣어 사용합니다.
  * 접속 키와 API 키는 코드에 쓰지 말고 [프로젝트 설정 > 스크립트 속성]에 저장하세요.
  *   - ACCESS_KEY     : 두 사람이 앱 설정에 입력할 공용 접속 키
- *   - ALADIN_TTB_KEY : 알라딘 Open API TTB 키 (4단계, 바코드 조회)
- *   - NL_CERT_KEY    : 국립중앙도서관 ISBN 서지정보 API 인증키 (선택, 알라딘에 없는 책 보조 조회)
- *   - CATEGORY_DEPTH : (선택) 알라딘 분류 경로 중 몇 번째 단계를 카테고리로 쓸지. 기본 3
- *                      예) 국내도서>시/에세이>한국시>현대시 → 3이면 '한국시'
+ *   - KAKAO_REST_KEY : 카카오 REST API 키 (책 검색: 제목·작가·출판사·표지)
+ *   - NL_CERT_KEY    : 국립중앙도서관 ISBN 서지정보 API 인증키 (카테고리(KDC)·시리즈 번호)
+ *   둘 중 하나만 있어도 동작하고, 둘 다 있으면 서로 빈 곳을 채웁니다.
+ *   (알라딘 Open API는 2026-10-30에 서비스가 종료되어 쓰지 않습니다.)
  */
 
 const SHEET_NAME = 'books';
@@ -145,7 +145,7 @@ function deleteBook_(id) {
 // ---------- 도서 API (4단계) ----------
 
 /**
- * 편집기에서 한 번 실행하세요. 외부 API 호출 권한을 승인하고, TTB 키가 동작하는지 확인합니다.
+ * 편집기에서 한 번 실행하세요. 외부 API 호출 권한을 승인하고, 키가 동작하는지 확인합니다.
  * 결과는 아래 [실행 로그]에 나옵니다.
  */
 function testLookup() {
@@ -156,84 +156,102 @@ function lookupIsbn_(raw) {
   const isbn = String(raw || '').replace(/[^0-9Xx]/g, '').toUpperCase();
   if (isbn.length !== 13 && isbn.length !== 10) throw new Error('ISBN은 10자리 또는 13자리여야 합니다.');
   const props = PropertiesService.getScriptProperties();
-  const ttbKey = props.getProperty('ALADIN_TTB_KEY');
+  const kakaoKey = props.getProperty('KAKAO_REST_KEY');
   const nlKey = props.getProperty('NL_CERT_KEY');
-  if (!ttbKey) throw new Error('스크립트 속성에 ALADIN_TTB_KEY가 없습니다.');
+  if (!kakaoKey && !nlKey) throw new Error('스크립트 속성에 KAKAO_REST_KEY 또는 NL_CERT_KEY가 필요합니다.');
 
-  let book = aladinLookup_(isbn, ttbKey);
-  let source = 'aladin';
-  if (!book && nlKey) { book = nlLookup_(isbn, nlKey); source = 'nl'; }
-  if (!book) return { found: false, isbn13: isbn.length === 13 ? isbn : '' };
-
-  // 알라딘은 시리즈 번호를 주지 않으므로, 국립중앙도서관 키가 있으면 번호만 보충
-  if (source === 'aladin' && book.series && !book.series_no && nlKey) {
-    try { const nl = nlLookup_(isbn, nlKey); if (nl && nl.series_no) book.series_no = nl.series_no; } catch (e) {}
+  const errors = [];
+  const tryLookup = (fn, key) => {
+    if (!key) return null;
+    try { return fn(isbn, key); } catch (e) { errors.push(String(e.message || e)); return null; }
+  };
+  const kakao = tryLookup(kakaoLookup_, kakaoKey);
+  const nl = tryLookup(nlLookup_, nlKey);
+  if (!kakao && !nl) {
+    if (errors.length) throw new Error(errors.join(' / '));
+    return { found: false, isbn13: isbn.length === 13 ? isbn : '' };
   }
-  return { found: true, source: source, book: book };
+
+  // 제목·작가·출판사·표지는 카카오 우선(깔끔함), 시리즈·카테고리는 국립중앙도서관 우선
+  const a = kakao || {}, b = nl || {};
+  const pick = (x, y) => (x !== undefined && x !== '' ? x : (y !== undefined ? y : ''));
+  const book = {
+    isbn13: pick(a.isbn13, b.isbn13) || (isbn.length === 13 ? isbn : ''),
+    title: pick(a.title, b.title),
+    author: pick(a.author, b.author),
+    publisher: pick(a.publisher, b.publisher),
+    series: pick(b.series, a.series),
+    series_no: pick(b.series_no, a.series_no),
+    category: pick(b.category, a.category),
+    category_path: pick(b.category_path, a.category_path),
+    category_source: pick(b.category, a.category) ? 'api' : '',
+    cover_url: pick(a.cover_url, b.cover_url)
+  };
+  return { found: true, source: [kakao && 'kakao', nl && 'nl'].filter(Boolean).join('+'), book: book };
 }
 
-function fetchJson_(url) {
-  const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
-  const text = res.getContentText().trim().replace(/;\s*$/, '');
-  if (res.getResponseCode() !== 200) throw new Error('도서 API 오류 (' + res.getResponseCode() + ')');
+function fetchJson_(url, headers) {
+  const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true, headers: headers || {} });
+  const code = res.getResponseCode();
+  const text = res.getContentText().trim();
+  if (code === 401 || code === 403) throw new Error('키가 올바르지 않거나 사용 설정이 안 되어 있습니다 (' + code + ')');
+  if (code !== 200) throw new Error('도서 API 오류 (' + code + ')');
   return JSON.parse(text);
 }
 
-function aladinLookup_(isbn, ttbKey) {
-  const url = 'https://www.aladin.co.kr/ttb/api/ItemLookUp.aspx'
-    + '?ttbkey=' + encodeURIComponent(ttbKey)
-    + '&itemIdType=' + (isbn.length === 13 ? 'ISBN13' : 'ISBN')
-    + '&ItemId=' + isbn
-    + '&output=js&Version=20131101&Cover=Big';
-  const data = fetchJson_(url);
-  if (data.errorCode) {
-    // 8: 존재하지 않는 상품 → '못 찾음'으로 처리, 그 밖의 오류(키 문제 등)는 그대로 알림
-    if (String(data.errorCode) === '8') return null;
-    throw new Error('알라딘 오류: ' + data.errorMessage);
-  }
-  const item = data.item && data.item[0];
-  if (!item) return null;
-  const series = (item.seriesInfo && item.seriesInfo.seriesName) || '';
-  const sm = series.match(/^(.*?)\s*(\d+)$/); // 시리즈 이름 끝에 번호가 붙어 오는 경우
+/** 카카오 책 검색(ISBN) — 분류 정보는 주지 않음 */
+function kakaoLookup_(isbn, restKey) {
+  const url = 'https://dapi.kakao.com/v3/search/book?target=isbn&size=1&query=' + isbn;
+  const data = fetchJson_(url, { Authorization: 'KakaoAK ' + restKey });
+  const d = data.documents && data.documents[0];
+  if (!d) return null;
+  const isbns = String(d.isbn || '').split(/\s+/);
   return {
-    isbn13: item.isbn13 || (isbn.length === 13 ? isbn : ''),
-    title: cleanTitle_(item.title),
-    author: cleanAuthors_(item.author),
-    publisher: item.publisher || '',
-    series: sm ? sm[1] : series,
-    series_no: sm ? Number(sm[2]) : '',
-    category: pickCategory_(item.categoryName),
-    category_path: item.categoryName || '',
-    category_source: item.categoryName ? 'api' : '',
-    cover_url: item.cover || ''
+    isbn13: isbns.filter(x => x.length === 13)[0] || '',
+    title: cleanTitle_(d.title),
+    author: cleanAuthors_((d.authors || []).join(', ')),
+    publisher: d.publisher || '',
+    cover_url: d.thumbnail || ''
   };
 }
 
+/** 국립중앙도서관 ISBN 서지정보 — KDC 분류와 시리즈 번호를 줌 */
 function nlLookup_(isbn, certKey) {
   const url = 'https://www.nl.go.kr/seoji/SearchApi.do?cert_key=' + encodeURIComponent(certKey)
     + '&result_style=json&page_no=1&page_size=1&isbn=' + isbn;
   const data = fetchJson_(url);
+  if (data.ERR_CODE || data.RESULT === 'ERROR') throw new Error('국립중앙도서관 오류: ' + (data.ERR_MESSAGE || data.ERR_CODE));
   const d = data.docs && data.docs[0];
   if (!d) return null;
-  const kdcNames = ['총류', '철학', '종교', '사회과학', '자연과학', '기술과학', '예술', '언어', '문학', '역사'];
   const kdc = String(d.KDC || '').trim();
   return {
-    isbn13: d.EA_ISBN || (isbn.length === 13 ? isbn : ''),
+    isbn13: d.EA_ISBN || '',
     title: cleanTitle_(d.TITLE),
     author: cleanAuthors_(d.AUTHOR),
     publisher: d.PUBLISHER || '',
     series: d.SERIES_TITLE || '',
     series_no: Number(String(d.SERIES_NO || '').replace(/[^0-9]/g, '')) || '',
-    category: /^\d/.test(kdc) ? kdcNames[Number(kdc[0])] : '',
+    category: kdcName_(kdc),
     category_path: kdc ? 'KDC ' + kdc : '',
-    category_source: /^\d/.test(kdc) ? 'api' : '',
     cover_url: d.TITLE_URL || ''
   };
 }
 
-/** '제목 - 부제' 형태에서 부제를 뗍니다. */
+/** KDC 번호 → 카테고리 이름. 문학(8xx)은 나라·장르까지, 나머지는 큰 분류 */
+function kdcName_(kdc) {
+  const m = String(kdc || '').match(/^(\d)(\d)?(\d)?/);
+  if (!m) return '';
+  const main = ['총류', '철학', '종교', '사회과학', '자연과학', '기술과학', '예술', '언어', '문학', '역사'][Number(m[1])];
+  if (m[1] !== '8' || m[2] === undefined) return main;
+  const nation = ['', '한국', '중국', '일본', '영미', '독일', '프랑스', '스페인', '이탈리아', '기타'][Number(m[2])];
+  if (!nation) return '문학';
+  const genre = { '1': '시', '2': '희곡', '3': '소설', '4': '수필', '5': '연설', '6': '일기·서간', '7': '풍자', '8': '르포·기타' }[m[3]];
+  return nation + (genre || '문학');
+}
+
+/** '제목 - 부제', '제목 : 부제'(국립중앙도서관 표기)에서 부제를 뗍니다. */
 function cleanTitle_(t) {
-  return String(t || '').split(' - ')[0].trim();
+  return String(t || '').split(/\s[-:=]\s/)[0].trim();
 }
 
 /** '이제니 (지은이), 홍길동 (옮긴이)' → '이제니'. 엮은이는 포함, 옮긴이·감수·해설 등은 제외 */
@@ -243,20 +261,13 @@ function cleanAuthors_(a) {
   String(a || '').split(/[,;]/).forEach(part => {
     part = part.trim();
     if (!part || skip.test(part)) return;
-    // 역할 표기는 괄호 안에 오거나(알라딘) 이름 뒤에 띄어 쓴다(국립중앙도서관). 이름 자체는 건드리지 않음
+    // 역할 표기는 괄호 안에 오거나 이름 뒤에 띄어 쓴다(국립중앙도서관 '홍길동 지음'). 이름 자체는 건드리지 않음
     const name = /\(/.test(part)
       ? part.replace(/\([^)]*\)/g, '').trim()
       : part.replace(/\s+(지은이|지음|저자|글|엮은이|엮음|편저|편|저|외)$/, '').trim();
     if (name && names.indexOf(name) < 0) names.push(name);
   });
   return names.join(' · ');
-}
-
-function pickCategory_(path) {
-  if (!path) return '';
-  const parts = String(path).split('>').map(s => s.trim()).filter(String);
-  const depth = Number(PropertiesService.getScriptProperties().getProperty('CATEGORY_DEPTH')) || 3;
-  return parts[Math.min(depth, parts.length) - 1] || '';
 }
 
 function withLock_(fn) {
