@@ -1,5 +1,5 @@
 /**
- * 우리 집 서재 앱 - Apps Script 백엔드 (1~5단계: list / add / update / delete / lookupIsbn / searchBook / bulkAdd)
+ * 우리 집 서재 앱 - Apps Script 백엔드 (1~7단계: list / add / update / delete / lookupIsbn / searchBook / bulkAdd / renameCategory / mergeCategory)
  *
  * 이 코드는 구글 시트의 [확장 프로그램 > Apps Script]에 붙여 넣어 사용합니다.
  * 접속 키와 API 키는 코드에 쓰지 말고 [프로젝트 설정 > 스크립트 속성]에 저장하세요.
@@ -37,6 +37,8 @@ function doPost(e) {
       case 'lookupIsbn': return json_(Object.assign({ ok: true }, lookupIsbn_(req.isbn)));
       case 'searchBook': return json_({ ok: true, results: searchBooks_(req.items || [req]) });
       case 'bulkAdd':    return json_({ ok: true, books: withLock_(() => bulkAdd_(req.books, req.user)) });
+      case 'renameCategory':
+      case 'mergeCategory': return json_({ ok: true, changed: withLock_(() => changeCategory_(req.from, req.to)) });
       default:       return json_({ ok: false, error: '알 수 없는 요청입니다: ' + req.action });
     }
   } catch (err) {
@@ -370,6 +372,30 @@ function bulkAdd_(list, user) {
   const values = saved.map(bookToRow_);
   sheet.getRange(sheet.getLastRow() + 1, 1, values.length, HEADERS.length).setNumberFormat('@').setValues(values);
   return values.map(rowToBook_);
+}
+
+// ---------- 카테고리 관리 (7단계) ----------
+
+/**
+ * 카테고리 이름 바꾸기·합치기. from 카테고리의 책 전체를 to로 바꿉니다.
+ * to가 이미 있는 카테고리면 합치기, 없으면 이름 바꾸기와 같습니다.
+ */
+function changeCategory_(from, to) {
+  from = String(from || '').trim(); to = String(to || '').trim();
+  if (!from) throw new Error('바꿀 카테고리를 고르세요.');
+  if (!to) throw new Error('새 카테고리 이름을 입력하세요.');
+  if (from === to) return 0;
+  const sheet = getSheet_();
+  const rows = readAll_(sheet);
+  if (!rows.length) return 0;
+  const ci = HEADERS.indexOf('category'), si = HEADERS.indexOf('category_source');
+  let changed = 0;
+  const cats = rows.map(r => {
+    if (r[ci] === from) { changed++; return [to, 'manual']; }
+    return [r[ci], r[si]];
+  });
+  if (changed) sheet.getRange(2, ci + 1, cats.length, 2).setNumberFormat('@').setValues(cats);
+  return changed;
 }
 
 /** '제목 - 부제', '제목 : 부제'(국립중앙도서관 표기)에서 부제를 뗍니다. */

@@ -123,3 +123,25 @@ textarea { width: 100%; font-size: 14px; font-family: ui-monospace, Menlo, monos
 .stat .more { width: 100%; border: 0; background: none; color: var(--accent); font-size: 14px; font-weight: 600; padding: 10px 0 6px; }
 .list-title { font-size: 22px; margin: 2px 40px 2px 0; }
 .back { border: 0; background: none; color: var(--accent); font-size: 16px; padding: 0 0 10px; font-weight: 600; max-width: 80%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+
+/* 7단계: 수정 · 카테고리 관리 */
+.settings-h { font-size: 20px; margin: 32px 0 6px; }
+.cat-list { list-style: none; padding: 0; margin: 8px 0; background: var(--card); border-radius: 14px; overflow: hidden; }
+.cat-list li { display: flex; align-items: center; gap: 10px; padding: 13px 14px; border-top: 1px solid var(--line); cursor: pointer; }
+.cat-list li:first-child { border-top: 0; }
+.cat-list li:active { background: #f3f0ea; }
+.cat-list .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cat-list li.none .name { color: var(--no); font-weight: 600; }
+.cat-list .num { font-size: 13px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cat-list .chev { color: var(--muted); font-size: 20px; }
+.cat-list li.empty { cursor: default; }
+.form-label { display: block; font-size: 14px; color: var(--muted); margin: 20px 0 4px; }
+.form-label select { margin-top: 4px; }
+.uncat-list { list-style: none; padding: 0; margin: 12px 0; }
+.uncat-list li { display: grid; grid-template-columns: 1fr 9.5em 18px; gap: 8px; align-items: center; background: var(--card); border-radius: 12px; padding: 10px 12px; margin-bottom: 6px; }
+.uncat-list li.done { opacity: .55; }
+.uncat-list .title { font-weight: 600; font-size: 15px; }
+.uncat-list .meta { font-size: 12px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.uncat-list .info { min-width: 0; }
+.uncat-list input { padding: 9px 10px; font-size: 16px; }
+.uncat-list .saved { color: var(--accent); font-weight: 700; text-align: center; }

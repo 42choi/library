@@ -189,7 +189,7 @@
     $('#category-options').innerHTML = cats.map(c => `<option value="${esc(c)}">`).join('');
   }
 
-  function renderAll() { renderHome(); renderSearch(); renderCategoryOptions(); setStatus(); }
+  function renderAll() { renderHome(); renderSearch(); renderCategoryOptions(); renderCategoryAdmin(); setStatus(); }
 
   // ---------- 책 상세(간단 버전: 권수 조정·삭제) ----------
   function openDetail(id, fromList) {
@@ -212,8 +212,8 @@
         <button class="secondary" id="copies-minus">− 1권</button>
         <button class="secondary" id="copies-plus">+ 1권</button>
       </div>
-      <button class="danger" id="delete-book">삭제</button>
-      <p class="muted small">상세 정보 수정은 7단계에서 추가됩니다.</p>`;
+      <button class="primary" id="edit-book">수정</button>
+      <button class="danger" id="delete-book">삭제</button>`;
     $('#detail').classList.remove('hidden');
     const busy = (on) => $('#detail-content').querySelectorAll('button').forEach(x => x.disabled = on);
     const changeCopies = async (delta) => {
@@ -225,6 +225,7 @@
         Object.assign(b, book); save(LS.books, books); renderAll(); openDetail(b.id, !!listReturn);
       } catch (e) { toast(e.message); busy(false); }
     };
+    $('#edit-book').onclick = () => openEdit(b.id);
     $('#copies-minus').onclick = () => changeCopies(-1);
     $('#copies-plus').onclick = () => changeCopies(1);
     $('#delete-book').onclick = async () => {
@@ -672,6 +673,158 @@
   $('#bulk-reset').onclick = () => {
     if (bulk.length && !confirm('미리보기를 지우고 새로 붙여 넣을까요?')) return;
     bulk = []; $('#bulk-area').classList.add('hidden'); $('#csv-input').value = ''; localStorage.removeItem(LS_DRAFT); $('#csv-input').focus();
+  };
+
+  // ---------- 책 상세 수정 (7단계) ----------
+  function openEdit(id) {
+    const b = books.find(x => x.id === id); if (!b) return;
+    const inp = (name, label, extra = '') => `<label>${label}<input name="${name}" value="${esc(b[name] ?? '')}" ${extra}></label>`;
+    $('#detail-content').innerHTML = `
+      <button type="button" class="back" id="edit-back">‹ 돌아가기</button>
+      <h2 class="list-title">책 정보 수정</h2>
+      <form id="edit-form" class="form">
+        ${inp('title', '제목 *')}${inp('author', '작가', 'placeholder="여러 명은 \' · \'로 구분"')}${inp('publisher', '출판사')}
+        <div class="row"><label class="grow">시리즈<input name="series" value="${esc(b.series)}"></label>
+          <label class="narrow">번호<input name="series_no" inputmode="numeric" value="${esc(b.series_no)}"></label></div>
+        ${inp('category', '카테고리', 'list="category-options"')}
+        <div class="row"><label class="grow">ISBN<input name="isbn13" inputmode="numeric" value="${esc(b.isbn13)}"></label>
+          <label class="narrow">권수<input name="copies" inputmode="numeric" value="${esc(b.copies || 1)}"></label></div>
+        ${inp('cover_url', '표지 주소', 'autocapitalize="off"')}
+        <button type="submit" class="primary">저장</button>
+      </form>`;
+    $('#detail').classList.remove('hidden');
+    $('.sheet-body').scrollTop = 0;
+    $('#edit-back').onclick = () => openDetail(id, !!listReturn);
+    const f = $('#edit-form');
+    f.addEventListener('submit', async e => {
+      e.preventDefault();
+      const v = Object.fromEntries(new FormData(f).entries());
+      if (!v.title.trim()) return toast('제목은 비울 수 없어요');
+      const fields = {};
+      ['title', 'author', 'publisher', 'series', 'category', 'cover_url'].forEach(k => {
+        const nv = v[k].trim(); if (nv !== String(b[k] ?? '')) fields[k] = nv;
+      });
+      const no = v.series_no.replace(/[^0-9]/g, ''); if (no !== String(b.series_no ?? '')) fields.series_no = no;
+      const isbn = isbnDigits(v.isbn13); if (isbn !== String(b.isbn13 ?? '')) fields.isbn13 = isbn;
+      const copies = Math.max(1, Number(v.copies) || 1); if (copies !== (Number(b.copies) || 1)) fields.copies = copies;
+      if ('category' in fields) fields.category_source = fields.category ? 'manual' : '';
+      if (!Object.keys(fields).length) return openDetail(id, !!listReturn);
+      const btn = f.querySelector('button[type=submit]'); btn.disabled = true;
+      try {
+        const { book } = await api('update', { id, fields });
+        Object.assign(b, book); save(LS.books, books); renderAll();
+        toast('저장했어요'); openDetail(id, !!listReturn);
+      } catch (err) { toast(err.message); btn.disabled = false; }
+    });
+  }
+
+  // ---------- 카테고리 관리 (7단계) ----------
+  function renderCategoryAdmin() {
+    const rows = groupCount('category');
+    const named = rows.filter(r => r.name !== '미분류').sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+    const none = rows.find(r => r.name === '미분류');
+    const li = (r) => `<li data-cat="${esc(r.name)}" class="${r.name === '미분류' ? 'none' : ''}"><span class="name">${esc(r.name)}</span>
+      <span class="num">${r.copies}권 · ${r.titles}종</span><span class="chev">›</span></li>`;
+    $('#cat-list').innerHTML = (none ? li(none) : '') + named.map(li).join('')
+      || '<li class="empty muted">아직 카테고리가 없어요</li>';
+  }
+  $('#cat-list').addEventListener('click', e => {
+    const li = e.target.closest('li[data-cat]'); if (!li) return;
+    li.dataset.cat === '미분류' ? openUncategorized() : openCategory(li.dataset.cat);
+  });
+
+  function openCategory(name) {
+    listReturn = null;
+    const others = groupCount('category').filter(r => r.name !== name && r.name !== '미분류')
+      .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+    const mine = books.filter(b => b.category === name);
+    $('#detail-content').innerHTML = `
+      <p class="muted small">카테고리</p>
+      <h2 class="list-title">${esc(name)}</h2>
+      <p class="muted">${totalCopies(mine)}권 · ${mine.length}종</p>
+      <form id="cat-rename" class="form">
+        <label>새 이름<input name="to" value="${esc(name)}" autocomplete="off"></label>
+        <button type="submit" class="primary">이름 바꾸기</button>
+      </form>
+      ${others.length ? `<label class="form-label">다른 카테고리에 합치기
+        <select id="cat-merge-to"><option value="">합칠 카테고리 선택</option>
+          ${others.map(o => `<option value="${esc(o.name)}">${esc(o.name)} (${o.copies}권)</option>`).join('')}</select></label>
+        <button type="button" id="cat-merge" class="secondary">합치기</button>` : ''}
+      <button type="button" id="cat-books" class="secondary">이 카테고리 책 보기</button>`;
+    $('#detail').classList.remove('hidden');
+    $('.sheet-body').scrollTop = 0;
+    $('#cat-books').onclick = () => openList('category', name);
+    $('#cat-rename').addEventListener('submit', e => {
+      e.preventDefault();
+      const to = e.target.to.value.trim();
+      if (!to || to === name) return toast('새 이름을 입력하세요');
+      if (to === '미분류') return toast("'미분류'는 이름으로 쓸 수 없어요");
+      const exists = books.some(b => b.category === to);
+      changeCategory(name, to, exists
+        ? `'${to}' 카테고리가 이미 있어요. '${name}'의 ${mine.length}종을 '${to}'에 합칠까요?`
+        : `'${name}'을(를) '${to}'(으)로 바꿀까요? (${mine.length}종)`);
+    });
+    if (others.length) $('#cat-merge').onclick = () => {
+      const to = $('#cat-merge-to').value;
+      if (!to) return toast('합칠 카테고리를 고르세요');
+      changeCategory(name, to, `'${name}'의 ${mine.length}종을 '${to}'에 합칠까요?\n합친 뒤에는 '${name}' 카테고리가 없어집니다.`);
+    };
+  }
+
+  async function changeCategory(from, to, question) {
+    if (!confirm(question)) return;
+    const exists = books.some(b => b.category === to);
+    try {
+      const { changed } = await api(exists ? 'mergeCategory' : 'renameCategory', { from, to });
+      books.forEach(b => { if (b.category === from) { b.category = to; b.category_source = 'manual'; } });
+      save(LS.books, books); renderAll(); closeDetail();
+      toast(`${changed}종을 '${to}'(으)로 옮겼어요`);
+    } catch (e) { toast(e.message); }
+  }
+
+  /** 미분류 책마다 카테고리를 바로 넣는 화면 */
+  function openUncategorized() {
+    listReturn = null;
+    const list = books.filter(b => !b.category).sort((a, b) => (a.publisher || '').localeCompare(b.publisher || '', 'ko') || a.title.localeCompare(b.title, 'ko'));
+    $('#detail-content').innerHTML = `
+      <p class="muted small">카테고리</p>
+      <h2 class="list-title">미분류 정리</h2>
+      <p class="muted">${list.length}종 · 칸에 카테고리를 입력하거나 목록에서 고르면 바로 저장돼요.</p>
+      <ul class="uncat-list">${list.map(b => `
+        <li data-id="${esc(b.id)}"><div class="info"><div class="title">${esc(b.title)}</div>
+          <div class="meta">${esc(b.author)}${b.publisher ? ' · ' + esc(b.publisher) : ''}${b.series ? ' · ' + esc(b.series) : ''}</div></div>
+          <input class="uncat-input" list="category-options" placeholder="카테고리" autocomplete="off"><span class="saved"></span></li>`).join('')}
+      </ul>`;
+    $('#detail').classList.remove('hidden');
+    $('.sheet-body').scrollTop = 0;
+    $('.uncat-list').addEventListener('change', async e => {
+      if (!e.target.matches('.uncat-input')) return;
+      const li = e.target.closest('li'), id = li.dataset.id, cat = e.target.value.trim();
+      if (!cat) return;
+      const mark = li.querySelector('.saved'); mark.textContent = '…';
+      try {
+        const { book } = await api('update', { id, fields: { category: cat, category_source: 'manual' } });
+        const b = books.find(x => x.id === id); Object.assign(b, book); save(LS.books, books);
+        renderHome(); renderCategoryOptions(); renderCategoryAdmin();
+        mark.textContent = '✓'; li.classList.add('done');
+      } catch (err) { mark.textContent = '!'; toast(err.message); }
+    });
+  }
+
+  // ---------- CSV 내보내기 (백업) ----------
+  $('#export-btn').onclick = async () => {
+    if (!books.length) return toast('내보낼 책이 없어요');
+    const cols = ['id', 'isbn13', 'title', 'author', 'publisher', 'series', 'series_no', 'category', 'category_source', 'cover_url', 'copies', 'added_at', 'added_by', 'location'];
+    const cell = v => { const t = String(v ?? ''); return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+    const csv = '\uFEFF' + [cols.join(','), ...books.map(b => cols.map(c => cell(b[c])).join(','))].join('\r\n');
+    const name = `library-${new Date().toISOString().slice(0, 10)}.csv`;
+    const file = new File([csv], name, { type: 'text/csv' });
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); return; }
+    } catch (e) { if (e.name === 'AbortError') return; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(file); a.download = name; document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   };
 
   // ---------- 시작 ----------
