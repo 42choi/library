@@ -103,3 +103,23 @@ textarea { width: 100%; font-size: 14px; font-family: ui-monospace, Menlo, monos
 .bulk-list .title { font-weight: 600; font-size: 15px; }
 .bulk-list .meta { font-size: 12px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bulk-list .tags { display: flex; gap: 4px; margin-top: 4px; flex-wrap: wrap; }
+
+/* 6단계: 홈 통계 */
+#stats { margin-top: 20px; }
+.stat { background: var(--card); border-radius: 16px; padding: 14px 14px 8px; margin-bottom: 14px; }
+.stat h2 { font-size: 17px; margin: 0 0 8px; }
+.bars { list-style: none; padding: 0; margin: 0; }
+.bars li { display: grid; grid-template-columns: 20px 1fr auto; grid-template-areas: "rank name num" ". bar bar"; align-items: center; column-gap: 8px; row-gap: 5px; padding: 9px 0; border-top: 1px solid var(--line); cursor: pointer; }
+.bars.norank li { grid-template-columns: 1fr auto; grid-template-areas: "name num" "bar bar"; }
+.bars.norank .rank { display: none; }
+.bars li:first-child { border-top: 0; }
+.bars li:active { background: #f3f0ea; }
+.bars .rank { grid-area: rank; font-size: 12px; color: var(--muted); text-align: right; }
+.bars .name { grid-area: name; font-size: 15px; min-width: 0; overflow-wrap: anywhere; }
+.bars .bar { grid-area: bar; height: 8px; }
+.bars .bar i { display: block; height: 100%; background: var(--accent); border-radius: 0 4px 4px 0; }
+.bars li.none .bar i { background: #b9b3a8; }
+.bars .num { grid-area: num; font-size: 14px; font-variant-numeric: tabular-nums; color: var(--text); text-align: right; }
+.stat .more { width: 100%; border: 0; background: none; color: var(--accent); font-size: 14px; font-weight: 600; padding: 10px 0 6px; }
+.list-title { font-size: 22px; margin: 2px 40px 2px 0; }
+.back { border: 0; background: none; color: var(--accent); font-size: 16px; padding: 0 0 10px; font-weight: 600; max-width: 80%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }

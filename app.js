@@ -105,10 +105,84 @@
     list.innerHTML = found.slice(0, 200).map(bookItem).join('');
   }
 
+  // ---------- 홈 통계 (6단계) ----------
+  const splitAuthors = (a) => String(a || '').split(/\s*[·,]\s*/).map(x => x.trim()).filter(Boolean);
+  const STAT_KEYS = {
+    category: { label: '카테고리', of: b => [b.category || '미분류'] },
+    author: { label: '작가', of: b => splitAuthors(b.author) },
+    publisher: { label: '출판사', of: b => b.publisher ? [b.publisher] : [] },
+    series: { label: '시리즈', of: b => b.series ? [b.series] : [] }
+  };
+
+  /** 항목별 [이름, 권수(copies 합), 종류 수]를 권수 많은 순으로 */
+  function groupCount(kind) {
+    const m = new Map();
+    books.forEach(b => STAT_KEYS[kind].of(b).forEach(k => {
+      const v = m.get(k) || { name: k, copies: 0, titles: 0 };
+      v.copies += Number(b.copies) || 1; v.titles += 1; m.set(k, v);
+    }));
+    return [...m.values()].sort((a, b) => b.copies - a.copies || a.name.localeCompare(b.name, 'ko'));
+  }
+
+  const statsOpen = {};  // '더 보기' 펼침 상태
+  function statSection(kind, title, limit) {
+    let rows = groupCount(kind);
+    if (kind === 'category') {   // 미분류는 맨 아래
+      rows = rows.filter(r => r.name !== '미분류').concat(rows.filter(r => r.name === '미분류'));
+    }
+    if (!rows.length) return `<section class="stat"><h2>${title}</h2><p class="muted small">아직 없어요</p></section>`;
+    const max = Math.max(...rows.map(r => r.copies));
+    const shown = statsOpen[kind] || !limit ? rows : rows.slice(0, limit);
+    const items = shown.map((r, i) => `
+      <li data-kind="${kind}" data-name="${esc(r.name)}" class="${r.name === '미분류' ? 'none' : ''}">
+        <span class="rank">${kind === 'category' ? '' : i + 1}</span>
+        <span class="name">${esc(r.name)}</span>
+        <span class="bar"><i style="width:${Math.max(2, r.copies / max * 100)}%"></i></span>
+        <span class="num">${r.copies.toLocaleString('ko-KR')}권</span>
+      </li>`).join('');
+    const more = limit && rows.length > limit
+      ? `<button type="button" class="more" data-more="${kind}">${statsOpen[kind] ? '접기' : `전체 ${rows.length}개 보기`}</button>` : '';
+    return `<section class="stat"><h2>${title}</h2><ul class="bars${kind === 'category' ? ' norank' : ''}">${items}</ul>${more}</section>`;
+  }
+
   function renderHome() {
     $('#total-count').textContent = totalCopies(books).toLocaleString('ko-KR');
-    $('#home-sub').textContent = `책 종류 ${books.length.toLocaleString('ko-KR')}가지`;
+    const n = (k) => groupCount(k).length.toLocaleString('ko-KR');
+    $('#home-sub').textContent = books.length
+      ? `${books.length.toLocaleString('ko-KR')}종 · 작가 ${n('author')}명 · 출판사 ${n('publisher')}곳`
+      : '아직 등록된 책이 없어요. 추가 탭에서 등록해 보세요.';
+    $('#stats').innerHTML = books.length ? [
+      statSection('category', '카테고리별', 0),
+      statSection('author', '작가 상위 10', 10),
+      statSection('publisher', '출판사 상위 10', 10),
+      statSection('series', '시리즈별', 10)
+    ].join('') : '';
   }
+
+  /** 통계 항목을 누르면 그 책 목록을 시트로 보여 줌 */
+  let listReturn = null;
+  function openList(kind, name) {
+    const list = books.filter(b => STAT_KEYS[kind].of(b).includes(name)).sort((a, b) =>
+      kind === 'series'
+        ? (Number(a.series_no) || 1e9) - (Number(b.series_no) || 1e9) || a.title.localeCompare(b.title, 'ko')
+        : a.title.localeCompare(b.title, 'ko'));
+    listReturn = { kind, name };
+    $('#detail-content').innerHTML = `
+      <p class="muted small">${STAT_KEYS[kind].label}</p>
+      <h2 class="list-title">${esc(name)}</h2>
+      <p class="muted">${totalCopies(list)}권 · ${list.length}종</p>
+      <ul class="book-list" id="list-books">${list.map(bookItem).join('')}</ul>`;
+    $('#detail').classList.remove('hidden');
+    $('.sheet-body').scrollTop = 0;
+    $('#list-books').onclick = e => { const li = e.target.closest('li'); if (li) openDetail(li.dataset.id, true); };
+  }
+
+  $('#stats').addEventListener('click', e => {
+    const more = e.target.closest('[data-more]');
+    if (more) { statsOpen[more.dataset.more] = !statsOpen[more.dataset.more]; renderHome(); return; }
+    const li = e.target.closest('li[data-kind]');
+    if (li) openList(li.dataset.kind, li.dataset.name);
+  });
 
   function renderCategoryOptions() {
     const cats = [...new Set(books.map(b => b.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
@@ -118,11 +192,13 @@
   function renderAll() { renderHome(); renderSearch(); renderCategoryOptions(); setStatus(); }
 
   // ---------- 책 상세(간단 버전: 권수 조정·삭제) ----------
-  function openDetail(id) {
+  function openDetail(id, fromList) {
     const b = books.find(x => x.id === id);
     if (!b) return;
+    if (!fromList) listReturn = null;
     const cover = b.cover_url ? `<img src="${esc(b.cover_url)}" alt="">` : '<div class="cover-ph"></div>';
     $('#detail-content').innerHTML = `
+      ${listReturn ? `<button type="button" class="back" id="detail-back">‹ ${esc(listReturn.name)}</button>` : ''}
       <div class="detail-head">${cover}<div><h2>${esc(b.title)}</h2><div class="muted">${esc(b.author)}</div></div></div>
       <dl>
         <dt>출판사</dt><dd>${esc(b.publisher) || '-'}</dd>
@@ -146,7 +222,7 @@
       busy(true);
       try {
         const { book } = await api('update', { id: b.id, fields: { copies: n } });
-        Object.assign(b, book); save(LS.books, books); renderAll(); openDetail(b.id);
+        Object.assign(b, book); save(LS.books, books); renderAll(); openDetail(b.id, !!listReturn);
       } catch (e) { toast(e.message); busy(false); }
     };
     $('#copies-minus').onclick = () => changeCopies(-1);
@@ -161,7 +237,10 @@
       } catch (e) { toast(e.message); busy(false); }
     };
   }
-  const closeDetail = () => $('#detail').classList.add('hidden');
+  const closeDetail = () => { $('#detail').classList.add('hidden'); listReturn = null; };
+  $('#detail').addEventListener('click', e => {
+    if (e.target.id === 'detail-back' && listReturn) openList(listReturn.kind, listReturn.name);
+  });
 
   // ---------- 탭·알림 ----------
   function showTab(name) {
