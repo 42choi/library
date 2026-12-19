@@ -13,7 +13,7 @@
 <body>
   <main>
     <!-- 홈 -->
-    <section id="tab-home" class="tab">
+    <section id="tab-home" class="tab active">
       <h1>우리 집 서재</h1>
       <div class="big-number"><span id="total-count">0</span><small>권</small></div>
       <p class="muted" id="home-sub"></p>
@@ -22,7 +22,7 @@
     </section>
 
     <!-- 검색 -->
-    <section id="tab-search" class="tab active">
+    <section id="tab-search" class="tab">
       <h1>검색</h1>
       <input id="search-input" type="search" placeholder="제목·작가·출판사·시리즈 (초성도 가능)" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
       <div id="search-answer" class="answer hidden"></div>
@@ -129,8 +129,8 @@
   <div id="toast" class="toast hidden"></div>
 
   <nav class="tabbar">
-    <button data-tab="home"><span>🏠</span>홈</button>
-    <button data-tab="search" class="active"><span>🔍</span>검색</button>
+    <button data-tab="home" class="active"><span>🏠</span>홈</button>
+    <button data-tab="search"><span>🔍</span>검색</button>
     <button data-tab="add"><span>➕</span>추가</button>
     <button data-tab="settings"><span>⚙️</span>설정</button>
   </nav>
