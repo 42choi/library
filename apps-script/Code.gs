@@ -1,5 +1,5 @@
 /**
- * 우리 집 서재 앱 - Apps Script 백엔드 (1~4단계: list / add / update / delete / lookupIsbn)
+ * 우리 집 서재 앱 - Apps Script 백엔드 (1~5단계: list / add / update / delete / lookupIsbn / searchBook / bulkAdd)
  *
  * 이 코드는 구글 시트의 [확장 프로그램 > Apps Script]에 붙여 넣어 사용합니다.
  * 접속 키와 API 키는 코드에 쓰지 말고 [프로젝트 설정 > 스크립트 속성]에 저장하세요.
@@ -35,6 +35,8 @@ function doPost(e) {
       case 'update': return json_({ ok: true, book: withLock_(() => updateBook_(req.id, req.fields)) });
       case 'delete': return json_({ ok: true, id: withLock_(() => deleteBook_(req.id)) });
       case 'lookupIsbn': return json_(Object.assign({ ok: true }, lookupIsbn_(req.isbn)));
+      case 'searchBook': return json_({ ok: true, results: searchBooks_(req.items || [req]) });
+      case 'bulkAdd':    return json_({ ok: true, books: withLock_(() => bulkAdd_(req.books, req.user)) });
       default:       return json_({ ok: false, error: '알 수 없는 요청입니다: ' + req.action });
     }
   } catch (err) {
@@ -204,7 +206,10 @@ function kakaoLookup_(isbn, restKey) {
   const url = 'https://dapi.kakao.com/v3/search/book?target=isbn&size=1&query=' + isbn;
   const data = fetchJson_(url, { Authorization: 'KakaoAK ' + restKey });
   const d = data.documents && data.documents[0];
-  if (!d) return null;
+  return d ? kakaoDocToBook_(d) : null;
+}
+
+function kakaoDocToBook_(d) {
   const isbns = String(d.isbn || '').split(/\s+/);
   return {
     isbn13: isbns.filter(x => x.length === 13)[0] || '',
@@ -219,7 +224,10 @@ function kakaoLookup_(isbn, restKey) {
 function nlLookup_(isbn, certKey) {
   const url = 'https://www.nl.go.kr/seoji/SearchApi.do?cert_key=' + encodeURIComponent(certKey)
     + '&result_style=json&page_no=1&page_size=1&isbn=' + isbn;
-  const data = fetchJson_(url);
+  return nlDataToBook_(fetchJson_(url));
+}
+
+function nlDataToBook_(data) {
   if (data.ERR_CODE || data.RESULT === 'ERROR') throw new Error('국립중앙도서관 오류: ' + (data.ERR_MESSAGE || data.ERR_CODE));
   const d = data.docs && data.docs[0];
   if (!d) return null;
@@ -247,6 +255,121 @@ function kdcName_(kdc) {
   if (!nation) return '문학';
   const genre = { '1': '시', '2': '희곡', '3': '소설', '4': '수필', '5': '연설', '6': '일기·서간', '7': '풍자', '8': '르포·기타' }[m[3]];
   return nation + (genre || '문학');
+}
+
+// ---------- CSV 일괄 등록 (5단계) ----------
+
+/**
+ * 제목·작가(·출판사)로 카카오에서 가장 맞는 책을 찾습니다. 여러 권을 한 번에 받아 병렬로 조회합니다.
+ * items: [{ title, author, publisher }]  →  [{ found, book }]
+ */
+function searchBooks_(items) {
+  items = (items || []).slice(0, 50);
+  const props = PropertiesService.getScriptProperties();
+  const kakaoKey = props.getProperty('KAKAO_REST_KEY');
+  const nlKey = props.getProperty('NL_CERT_KEY');
+  if (!kakaoKey) throw new Error('스크립트 속성에 KAKAO_REST_KEY가 없습니다.');
+  const headers = { Authorization: 'KakaoAK ' + kakaoKey };
+  const kakaoReq = q => ({ url: 'https://dapi.kakao.com/v3/search/book?size=10&query=' + encodeURIComponent(q), headers: headers, muteHttpExceptions: true });
+  const kakaoTitleReq = q => ({ url: 'https://dapi.kakao.com/v3/search/book?size=10&target=title&query=' + encodeURIComponent(q), headers: headers, muteHttpExceptions: true });
+  const firstAuthor = a => String(a || '').split(/[·,]/)[0].trim();
+
+  const results = items.map(() => ({ found: false }));
+  // 1차: '제목 작가'로 검색, 2차(못 찾은 것만): 제목만으로 검색
+  const passes = [
+    it => kakaoReq((String(it.title || '') + ' ' + firstAuthor(it.author)).trim()),
+    it => kakaoTitleReq(String(it.title || '').trim())
+  ];
+  passes.forEach((makeReq, pass) => {
+    const idx = items.map((it, i) => i).filter(i => !results[i].found && String(items[i].title || '').trim());
+    if (pass === 1) { for (let k = idx.length - 1; k >= 0; k--) if (!firstAuthor(items[idx[k]].author)) idx.splice(k, 1); }
+    if (!idx.length) return;
+    const responses = UrlFetchApp.fetchAll(idx.map(i => makeReq(items[i])));
+    responses.forEach((res, k) => {
+      const code = res.getResponseCode();
+      if (code === 401 || code === 403) throw new Error('카카오 키가 올바르지 않습니다 (' + code + ')');
+      if (code !== 200) return;
+      const docs = (JSON.parse(res.getContentText()).documents || []);
+      const best = bestMatch_(items[idx[k]], docs);
+      if (best) results[idx[k]] = { found: true, book: best };
+    });
+  });
+
+  // 국립중앙도서관 키가 있으면 찾은 책의 카테고리·시리즈를 ISBN으로 보충
+  if (nlKey) {
+    const idx = results.map((r, i) => i).filter(i => results[i].found && results[i].book.isbn13);
+    if (idx.length) {
+      const responses = UrlFetchApp.fetchAll(idx.map(i => ({
+        url: 'https://www.nl.go.kr/seoji/SearchApi.do?cert_key=' + encodeURIComponent(nlKey)
+          + '&result_style=json&page_no=1&page_size=1&isbn=' + results[i].book.isbn13,
+        muteHttpExceptions: true
+      })));
+      responses.forEach((res, k) => {
+        try {
+          const nl = nlDataToBook_(JSON.parse(res.getContentText()));
+          if (!nl) return;
+          const b = results[idx[k]].book;
+          ['series', 'series_no', 'category', 'category_path'].forEach(f => { if (nl[f] !== '' && nl[f] !== undefined) b[f] = nl[f]; });
+          if (b.category) b.category_source = 'api';
+        } catch (e) {}
+      });
+    }
+  }
+  return results;
+}
+
+/** 카카오 결과 중 CSV 줄과 가장 맞는 책. 제목이 맞지 않으면 고르지 않습니다. */
+function bestMatch_(item, docs) {
+  const n = x => String(x || '').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+  const want = n(item.title);
+  const wantAuthors = String(item.author || '').split(/[·,]/).map(n).filter(String);
+  const wantPub = n(item.publisher);
+  let best = null, bestScore = 0;
+  docs.forEach(d => {
+    const b = kakaoDocToBook_(d);
+    const t = n(b.title);
+    let score = 0;
+    if (t === want) score = 3;
+    else if (want.length >= 2 && (t.indexOf(want) >= 0 || want.indexOf(t) >= 0)) score = 2;
+    else return;
+    const authors = (d.authors || []).map(n);
+    if (wantAuthors.length) {
+      if (wantAuthors.some(w => authors.some(a => a.indexOf(w) >= 0 || w.indexOf(a) >= 0))) score += 2;
+      else score -= 2;
+    }
+    if (wantPub && n(b.publisher) && (n(b.publisher).indexOf(wantPub) >= 0 || wantPub.indexOf(n(b.publisher)) >= 0)) score += 1;
+    if (score > bestScore) { best = b; bestScore = score; }
+  });
+  return bestScore >= 3 ? best : null;
+}
+
+/** 확인을 마친 여러 권을 한 번에 시트에 추가합니다. */
+function bulkAdd_(list, user) {
+  if (!list || !list.length) throw new Error('저장할 책이 없습니다.');
+  if (list.length > 300) throw new Error('한 번에 300권까지 저장할 수 있습니다.');
+  const sheet = getSheet_();
+  const rows = readAll_(sheet);
+  const today = today_();
+  const prefix = 'b_' + today.replace(/-/g, '') + '_';
+  let max = 0;
+  rows.forEach(r => { if (String(r[0]).indexOf(prefix) === 0) max = Math.max(max, Number(String(r[0]).slice(prefix.length)) || 0); });
+  const saved = list.map(input => {
+    if (!String(input.title || '').trim()) throw new Error('제목이 빈 줄이 있습니다.');
+    const book = {};
+    HEADERS.forEach(h => { book[h] = input[h] === undefined ? '' : input[h]; });
+    max += 1;
+    book.id = prefix + ('00' + max).slice(-3);
+    book.title = String(book.title).trim();
+    book.isbn13 = String(book.isbn13 || '').replace(/[^0-9]/g, '');
+    book.copies = Number(book.copies) || 1;
+    book.category_source = book.category_source || (book.category ? 'manual' : '');
+    book.added_at = book.added_at || today;
+    book.added_by = book.added_by || user || '';
+    return book;
+  });
+  const values = saved.map(bookToRow_);
+  sheet.getRange(sheet.getLastRow() + 1, 1, values.length, HEADERS.length).setNumberFormat('@').setValues(values);
+  return values.map(rowToBook_);
 }
 
 /** '제목 - 부제', '제목 : 부제'(국립중앙도서관 표기)에서 부제를 뗍니다. */

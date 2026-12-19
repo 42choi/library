@@ -346,6 +346,255 @@
   $('#scan-cancel').onclick = stopScan;
   document.addEventListener('visibilitychange', () => { if (document.hidden) stopScan(); });
 
+  // ---------- 추가: CSV 일괄 불러오기 (5단계) ----------
+  document.querySelectorAll('.segment button').forEach(btn => btn.onclick = () => {
+    document.querySelectorAll('.segment button').forEach(b => b.classList.toggle('active', b === btn));
+    $('#add-single').classList.toggle('hidden', btn.dataset.mode !== 'single');
+    $('#add-bulk').classList.toggle('hidden', btn.dataset.mode !== 'bulk');
+  });
+
+  const CSV_FIELDS = ['title', 'author', 'publisher', 'series', 'series_no', 'note'];
+  const LS_DRAFT = 'library.csvDraft';
+  $('#csv-input').value = localStorage.getItem(LS_DRAFT) || '';
+  $('#csv-input').addEventListener('input', e => localStorage.setItem(LS_DRAFT, e.target.value));
+
+  /** 따옴표·쉼표를 처리하는 CSV 파서. 머리글이 없으면 기본 열 순서로 읽습니다. */
+  function parseCsv(text) {
+    text = String(text || '').replace(/^\uFEFF/, '').replace(/^\s*```[a-z]*\s*$/gim, '');
+    const rows = []; let row = [], field = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) {
+        if (c === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else q = false; }
+        else field += c;
+      } else if (c === '"') q = true;
+      else if (c === ',') { row.push(field); field = ''; }
+      else if (c === '\n' || c === '\r') {
+        if (c === '\r' && text[i + 1] === '\n') i++;
+        row.push(field); field = '';
+        if (row.some(x => x.trim())) rows.push(row);
+        row = [];
+      } else field += c;
+    }
+    row.push(field); if (row.some(x => x.trim())) rows.push(row);
+    if (!rows.length) return [];
+    let cols = CSV_FIELDS;
+    const head = rows[0].map(x => x.trim().toLowerCase());
+    if (head.includes('title')) { cols = head; rows.shift(); }
+    return rows.map(r => {
+      const o = {};
+      cols.forEach((c, i) => { if (CSV_FIELDS.includes(c)) o[c] = String(r[i] ?? '').trim(); });
+      o.series_no = String(o.series_no || '').replace(/[^0-9]/g, '');
+      return o;
+    }).filter(o => o.title);
+  }
+
+  let bulk = [];   // [{ src, book, found, looked, status, target, check, edited }]
+  const sameBook = (a, b) => norm(a.title) === norm(b.title) && norm(a.author) === norm(b.author);
+
+  /** 이미 있는 책(서재) 또는 CSV 안의 앞줄과 겹치는지 판정 */
+  function classify(i) {
+    const r = bulk[i];
+    const b = r.book;
+    const ex = books.find(x => (b.isbn13 && x.isbn13 === b.isbn13) || sameBook(x, b));
+    if (ex) { r.target = { type: 'existing', id: ex.id }; r.status = 'dup'; return; }
+    for (let j = 0; j < i; j++) {
+      const o = bulk[j].book;
+      if ((b.isbn13 && o.isbn13 === b.isbn13) || sameBook(o, b)) { r.target = { type: 'row', idx: j }; r.status = 'dup'; return; }
+    }
+    r.target = null;
+    r.status = !r.looked ? 'wait' : (r.found || r.edited ? 'new' : 'nf');
+  }
+
+  function mergeApi(r, api) {
+    const b = r.book;
+    ['title', 'author', 'publisher', 'series', 'series_no'].forEach(f => { b[f] = r.src[f] || (api && api[f]) || ''; });
+    if (api) {
+      b.isbn13 = api.isbn13 || ''; b.cover_url = api.cover_url || '';
+      b.category = api.category || ''; b.category_source = api.category ? 'api' : '';
+    }
+  }
+
+  function renderBulk() {
+    const counts = { new: 0, nf: 0, dup: 0, wait: 0 };
+    bulk.forEach(r => counts[r.status]++);
+    const checked = bulk.filter(r => r.check).length;
+    $('#bulk-summary').textContent = `${bulk.length}줄 · 새 책 ${counts.new} · 못 찾음 ${counts.nf} · 이미 있음 ${counts.dup}`
+      + (counts.wait ? ` · 조회 대기 ${counts.wait}` : '');
+    $('#bulk-save').textContent = `선택한 ${checked}줄 저장`;
+    $('#bulk-save').disabled = !checked || counts.wait > 0;
+    const label = { new: '<span class="st new">새 책</span>', nf: '<span class="st nf">정보 못 찾음</span>', wait: '<span class="st wait">조회 중</span>' };
+    $('#bulk-list').innerHTML = bulk.map((r, i) => {
+      const b = r.book;
+      let tag = label[r.status] || '';
+      if (r.status === 'dup') {
+        if (r.target.type === 'existing') {
+          const ex = books.find(x => x.id === r.target.id);
+          tag = `<span class="st dup">이미 있음 (${ex ? Number(ex.copies) || 1 : '?'}권)</span>`;
+        } else tag = `<span class="st dup">CSV ${r.target.idx + 1}번째 줄과 같음</span>`;
+      }
+      if (/확인/.test(r.src.note || '')) tag += '<span class="st chk">확인필요</span>';
+      const cover = b.cover_url ? `<img src="${esc(b.cover_url)}" alt="" loading="lazy">` : '<div class="cover-ph"></div>';
+      const series = b.series ? ` · ${esc(b.series)}${b.series_no ? ' ' + esc(b.series_no) : ''}` : '';
+      return `<li data-i="${i}" class="s-${r.status}"><input type="checkbox" ${r.check ? 'checked' : ''} ${r.status === 'wait' ? 'disabled' : ''}>
+        ${cover}<div class="info"><div class="title">${i + 1}. ${esc(b.title)}</div>
+        <div class="meta">${esc(b.author)}${b.publisher ? ' · ' + esc(b.publisher) : ''}${series}${b.category ? ' · ' + esc(b.category) : ''}</div>
+        <div class="tags">${tag}</div></div></li>`;
+    }).join('');
+  }
+
+  async function lookupRows(indexes) {
+    const CHUNK = 20;
+    for (let k = 0; k < indexes.length; k += CHUNK) {
+      const part = indexes.slice(k, k + CHUNK);
+      $('#bulk-progress').textContent = `책 정보 찾는 중… ${Math.min(k + CHUNK, indexes.length)} / ${indexes.length}`;
+      try {
+        const { results } = await api('searchBook', { items: part.map(i => ({ title: bulk[i].src.title, author: bulk[i].src.author, publisher: bulk[i].src.publisher })) });
+        part.forEach((i, n) => {
+          const r = bulk[i], res = results[n];
+          r.looked = true; r.found = !!(res && res.found);
+          mergeApi(r, r.found ? res.book : null);
+        });
+      } catch (e) {
+        part.forEach(i => { bulk[i].looked = true; bulk[i].found = false; });
+        $('#bulk-progress').textContent = '조회 실패: ' + e.message;
+        toast(e.message);
+      }
+      part.forEach(i => { classify(i); bulk[i].check = bulk[i].status !== 'dup'; });
+      // 앞줄 결과가 바뀌면 뒷줄의 CSV 중복 판정도 다시
+      bulk.forEach((r, i) => { if (r.looked) { const before = r.status; classify(i); if (before !== r.status) r.check = r.status !== 'dup'; } });
+      renderBulk();
+    }
+    if (!/실패/.test($('#bulk-progress').textContent)) $('#bulk-progress').textContent = '조회를 마쳤어요. 확인 후 저장하세요.';
+  }
+
+  $('#csv-preview').onclick = async () => {
+    const parsed = parseCsv($('#csv-input').value);
+    if (!parsed.length) return toast('읽을 수 있는 줄이 없어요. 첫 줄에 title,author,… 머리글이 있는지 확인하세요.');
+    if (parsed.length > 300) return toast('한 번에 300줄까지 불러올 수 있어요. 나눠서 붙여 넣으세요.');
+    bulk = parsed.map(src => ({ src, book: { copies: 1 }, found: false, looked: false, status: 'wait', target: null, check: false }));
+    bulk.forEach(r => mergeApi(r, null));
+    // 제목·작가가 이미 서재에 있는 줄은 조회하지 않음
+    bulk.forEach((r, i) => { classify(i); if (r.status === 'dup') r.looked = true; });
+    $('#bulk-area').classList.remove('hidden');
+    $('#csv-preview').disabled = true;
+    renderBulk();
+    await lookupRows(bulk.map((r, i) => i).filter(i => bulk[i].status === 'wait'));
+    $('#csv-preview').disabled = false;
+  };
+
+  $('#bulk-list').addEventListener('click', e => {
+    const li = e.target.closest('li'); if (!li) return;
+    const i = Number(li.dataset.i);
+    if (e.target.matches('input[type=checkbox]')) { bulk[i].check = e.target.checked; renderBulk(); return; }
+    openBulkEdit(i);
+  });
+
+  function openBulkEdit(i) {
+    const r = bulk[i], b = r.book;
+    const field = (name, label, extra = '') => `<label>${label}<input name="${name}" value="${esc(b[name] ?? '')}" ${extra}></label>`;
+    $('#detail-content').innerHTML = `
+      <h2>${i + 1}번째 줄 고치기</h2>
+      ${r.src.note ? `<p class="muted small">메모: ${esc(r.src.note)}</p>` : ''}
+      <form id="bulk-edit" class="form">
+        ${field('title', '제목 *')}${field('author', '작가')}${field('publisher', '출판사')}
+        <div class="row"><label class="grow">시리즈<input name="series" value="${esc(b.series)}"></label>
+          <label class="narrow">번호<input name="series_no" inputmode="numeric" value="${esc(b.series_no)}"></label></div>
+        ${field('category', '카테고리', 'list="category-options"')}
+        <div class="row"><label class="grow">ISBN<input name="isbn13" inputmode="numeric" value="${esc(b.isbn13)}"></label>
+          <label class="narrow">권수<input name="copies" inputmode="numeric" value="${esc(b.copies || 1)}"></label></div>
+        <button type="submit" class="primary">적용</button>
+        <button type="button" id="bulk-relookup" class="secondary">이 내용으로 다시 찾기</button>
+      </form>`;
+    $('#detail').classList.remove('hidden');
+    const f = $('#bulk-edit');
+    const apply = () => {
+      const v = Object.fromEntries(new FormData(f).entries());
+      if (!v.title.trim()) { toast('제목은 비울 수 없어요'); return false; }
+      if (v.category !== b.category) b.category_source = v.category ? 'manual' : '';
+      Object.assign(b, v, { isbn13: isbnDigits(v.isbn13), copies: Number(v.copies) || 1 });
+      r.src = { ...r.src, title: b.title, author: b.author, publisher: b.publisher, series: b.series, series_no: b.series_no };
+      r.edited = true; r.looked = true;
+      return true;
+    };
+    f.addEventListener('submit', e => {
+      e.preventDefault();
+      if (!apply()) return;
+      bulk.forEach((x, j) => { if (x.looked) classify(j); });
+      r.check = r.status !== 'dup';
+      closeDetail(); renderBulk();
+    });
+    $('#bulk-relookup').onclick = async () => {
+      if (!apply()) return;
+      const btn = $('#bulk-relookup'); btn.disabled = true; btn.textContent = '찾는 중…';
+      try {
+        let found = null;
+        if (b.isbn13) { const res = await api('lookupIsbn', { isbn: b.isbn13 }); if (res.found) found = res.book; }
+        if (!found) { const { results } = await api('searchBook', { items: [{ title: b.title, author: b.author, publisher: b.publisher }] }); if (results[0].found) found = results[0].book; }
+        r.edited = false; r.found = !!found;
+        const keepCopies = b.copies;
+        mergeApi(r, found); b.copies = keepCopies;
+        bulk.forEach((x, j) => { if (x.looked) classify(j); });
+        r.check = r.status !== 'dup';
+        renderBulk(); openBulkEdit(i);
+        toast(found ? '찾았어요. 확인 후 적용을 누르세요.' : '이번에도 못 찾았어요. 직접 고쳐 주세요.');
+      } catch (e) { toast(e.message); btn.disabled = false; btn.textContent = '이 내용으로 다시 찾기'; }
+    };
+  }
+
+  $('#bulk-save').onclick = async () => {
+    const sel = bulk.map((r, i) => i).filter(i => bulk[i].check);
+    if (!sel.length) return;
+    // 새 책 목록과, 기존 책에 더할 권수 계산
+    const newIdx = sel.filter(i => !bulk[i].target);
+    const toAdd = new Map(newIdx.map(i => [i, { ...bulk[i].book, copies: Number(bulk[i].book.copies) || 1, added_by: settings.user || '' }]));
+    const incExisting = new Map();
+    sel.filter(i => bulk[i].target).forEach(i => {
+      let t = bulk[i].target;
+      while (t && t.type === 'row') {           // CSV 안의 중복 → 그 앞줄을 따라감
+        if (toAdd.has(t.idx)) { toAdd.get(t.idx).copies += 1; t = null; break; }
+        if (!bulk[t.idx].target) {                // 앞줄이 새 책인데 체크 해제됨 → 이 줄을 새 책으로 추가
+          toAdd.set(i, { ...bulk[i].book, copies: Number(bulk[i].book.copies) || 1, added_by: settings.user || '' });
+          t = null; break;
+        }
+        t = bulk[t.idx].target;
+      }
+      if (t && t.type === 'existing') incExisting.set(t.id, (incExisting.get(t.id) || 0) + 1);
+    });
+    const parts = [];
+    if (toAdd.size) parts.push(`새 책 ${toAdd.size}종 추가`);
+    if (incExisting.size) parts.push(`이미 있는 ${incExisting.size}종 권수 늘리기`);
+    if (!parts.length) return toast('저장할 내용이 없어요');
+    if (!confirm(parts.join(', ') + '\n저장할까요?')) return;
+
+    const btn = $('#bulk-save'); btn.disabled = true;
+    try {
+      const list = [...toAdd.values()].map(b => { const o = { ...b }; delete o.category_path; return o; });
+      for (let k = 0; k < list.length; k += 100) {
+        btn.textContent = `저장 중… ${Math.min(k + 100, list.length)} / ${list.length}`;
+        const { books: saved } = await api('bulkAdd', { books: list.slice(k, k + 100) });
+        books.push(...saved);
+      }
+      for (const [id, n] of incExisting) {
+        const ex = books.find(x => x.id === id); if (!ex) continue;
+        const { book } = await api('update', { id, fields: { copies: (Number(ex.copies) || 1) + n } });
+        Object.assign(ex, book);
+      }
+      save(LS.books, books); renderAll();
+      toast(`저장했어요: ${parts.join(', ')}`);
+      bulk = []; $('#bulk-area').classList.add('hidden'); $('#csv-input').value = ''; localStorage.removeItem(LS_DRAFT);
+      window.scrollTo(0, 0);
+    } catch (e) {
+      toast('저장 실패: ' + e.message + ' (목록 새로고침 후 다시 확인하세요)');
+      btn.disabled = false; renderBulk();
+    }
+  };
+
+  $('#bulk-reset').onclick = () => {
+    if (bulk.length && !confirm('미리보기를 지우고 새로 붙여 넣을까요?')) return;
+    bulk = []; $('#bulk-area').classList.add('hidden'); $('#csv-input').value = ''; localStorage.removeItem(LS_DRAFT); $('#csv-input').focus();
+  };
+
   // ---------- 시작 ----------
   renderAll();
   if (!settings.key || !apiUrl()) { showTab('settings'); setStatus('처음 한 번 사용자 이름과 접속 키를 입력하세요.'); }
