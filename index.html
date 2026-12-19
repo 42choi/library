@@ -29,6 +29,7 @@
       <h1>검색</h1>
       <input id="search-input" type="search" placeholder="제목·작가·출판사·시리즈 (초성도 가능)" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
       <div id="search-answer" class="answer hidden"></div>
+      <div id="search-tools" class="list-tools hidden"><button type="button" class="link" id="search-select">선택</button></div>
       <ul id="search-results" class="book-list"></ul>
     </section>
 
@@ -135,6 +136,13 @@
     <div class="scan-guide"></div>
     <p class="scan-help">뒤표지 바코드를 가로로 네모 안에 맞춰 주세요</p>
     <button type="button" id="scan-cancel" class="scan-cancel">닫기</button>
+  </div>
+
+  <!-- 여러 권 선택 -->
+  <div id="select-bar" class="select-bar hidden">
+    <button type="button" id="sel-all" class="secondary">전체 선택</button>
+    <button type="button" id="sel-delete" class="danger-solid" disabled>삭제</button>
+    <button type="button" id="sel-cancel" class="secondary">취소</button>
   </div>
 
   <div id="toast" class="toast hidden"></div>

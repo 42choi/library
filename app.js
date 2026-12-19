@@ -79,10 +79,15 @@
   const totalCopies = (list) => list.reduce((s, b) => s + (Number(b.copies) || 1), 0);
 
   // ---------- 화면 그리기 ----------
-  function bookItem(b) {
+  // 여러 권 선택 상태: { scope: 'search' | 'list', ids: Set, visible: [id] }
+  let sel = null;
+
+  function bookItem(b, scope) {
     const cover = b.cover_url ? `<img src="${esc(b.cover_url)}" alt="" loading="lazy">` : '<div class="cover-ph"></div>';
     const series = b.series ? ` · ${esc(b.series)}${b.series_no ? ' ' + esc(b.series_no) : ''}` : '';
-    return `<li data-id="${esc(b.id)}">${cover}<div class="info"><div class="title">${esc(b.title)}</div>
+    const picking = sel && scope && sel.scope === scope;
+    const on = picking && sel.ids.has(b.id);
+    return `<li data-id="${esc(b.id)}" class="${on ? 'picked' : ''}">${picking ? `<span class="pick">${on ? '✓' : ''}</span>` : ''}${cover}<div class="info"><div class="title">${esc(b.title)}</div>
       <div class="meta">${esc(b.author)}${b.publisher ? ' · ' + esc(b.publisher) : ''}${series}</div></div>
       <div class="copies">${Number(b.copies) || 1}권</div></li>`;
   }
@@ -91,7 +96,7 @@
     const q = $('#search-input').value;
     const answer = $('#search-answer');
     const list = $('#search-results');
-    if (!norm(q)) { answer.classList.add('hidden'); list.innerHTML = ''; return; }
+    if (!norm(q)) { answer.classList.add('hidden'); $('#search-tools').classList.add('hidden'); list.innerHTML = ''; if (sel && sel.scope === 'search') endSelect(); return; }
     const found = search(q).sort((a, b) => a.title.localeCompare(b.title, 'ko'));
     answer.classList.remove('hidden');
     if (found.length) {
@@ -102,7 +107,11 @@
       answer.innerHTML = `없음<br><button type="button" id="go-add">바코드로 추가</button>`;
       $('#go-add').onclick = () => { showTab('add'); clearAdd(); $('#add-form [name=title]').value = q; startScan(); };
     }
-    list.innerHTML = found.slice(0, 200).map(bookItem).join('');
+    const shown = found.slice(0, 200);
+    $('#search-tools').classList.toggle('hidden', !found.length);
+    $('#search-select').textContent = sel && sel.scope === 'search' ? '선택 취소' : '선택';
+    if (sel && sel.scope === 'search') sel.visible = shown.map(b => b.id);
+    list.innerHTML = shown.map(b => bookItem(b, 'search')).join('');
   }
 
   // ---------- 홈 통계 (6단계) ----------
@@ -161,7 +170,7 @@
 
   /** 통계 항목을 누르면 그 책 목록을 시트로 보여 줌 */
   let listReturn = null;
-  function openList(kind, name) {
+  function openList(kind, name, keepScroll) {
     const list = books.filter(b => STAT_KEYS[kind].of(b).includes(name)).sort((a, b) =>
       kind === 'series'
         ? (Number(a.series_no) || 1e9) - (Number(b.series_no) || 1e9) || a.title.localeCompare(b.title, 'ko')
@@ -170,11 +179,17 @@
     $('#detail-content').innerHTML = `
       <p class="muted small">${STAT_KEYS[kind].label}</p>
       <h2 class="list-title">${esc(name)}</h2>
-      <p class="muted">${totalCopies(list)}권 · ${list.length}종</p>
-      <ul class="book-list" id="list-books">${list.map(bookItem).join('')}</ul>`;
+      <div class="list-tools"><span class="muted">${totalCopies(list)}권 · ${list.length}종</span>
+        ${list.length ? `<button type="button" class="link" id="list-select">${sel && sel.scope === 'list' ? '선택 취소' : '선택'}</button>` : ''}</div>
+      <ul class="book-list" id="list-books">${list.map(b => bookItem(b, 'list')).join('')}</ul>`;
+    if (sel && sel.scope === 'list') sel.visible = list.map(b => b.id);
     $('#detail').classList.remove('hidden');
-    $('.sheet-body').scrollTop = 0;
-    $('#list-books').onclick = e => { const li = e.target.closest('li'); if (li) openDetail(li.dataset.id, true); };
+    if (!keepScroll) $('.sheet-body').scrollTop = 0;
+    $('#list-books').onclick = e => {
+      const li = e.target.closest('li'); if (!li) return;
+      if (sel && sel.scope === 'list') togglePick(li.dataset.id); else openDetail(li.dataset.id, true);
+    };
+    if (list.length) $('#list-select').onclick = () => sel ? endSelect() : startSelect('list');
   }
 
   $('#stats').addEventListener('click', e => {
@@ -238,13 +253,17 @@
       } catch (e) { toast(e.message); busy(false); }
     };
   }
-  const closeDetail = () => { $('#detail').classList.add('hidden'); listReturn = null; };
+  const closeDetail = () => {
+    $('#detail').classList.add('hidden'); listReturn = null;
+    if (sel && sel.scope === 'list') { sel = null; $('#select-bar').classList.add('hidden'); document.body.classList.remove('selecting'); }
+  };
   $('#detail').addEventListener('click', e => {
     if (e.target.id === 'detail-back' && listReturn) openList(listReturn.kind, listReturn.name);
   });
 
   // ---------- 탭·알림 ----------
   function showTab(name) {
+    if (sel) { sel = null; $('#select-bar').classList.add('hidden'); document.body.classList.remove('selecting'); renderSearch(); }
     document.querySelectorAll('.tab').forEach(s => s.classList.toggle('active', s.id === 'tab-' + name));
     document.querySelectorAll('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
     window.scrollTo(0, 0);
@@ -258,7 +277,54 @@
   // ---------- 이벤트 연결 ----------
   document.querySelectorAll('.tabbar button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
   $('#search-input').addEventListener('input', renderSearch);
-  $('#search-results').addEventListener('click', e => { const li = e.target.closest('li'); if (li) openDetail(li.dataset.id); });
+  $('#search-results').addEventListener('click', e => {
+    const li = e.target.closest('li'); if (!li) return;
+    if (sel && sel.scope === 'search') togglePick(li.dataset.id); else openDetail(li.dataset.id);
+  });
+  $('#search-select').onclick = () => sel ? endSelect() : startSelect('search');
+
+  // ---------- 여러 권 선택 · 삭제 ----------
+  function redrawSelect() {
+    // 통계 목록 시트가 열려 있으면 그 목록을, 아니면 검색 결과를 다시 그림
+    if (listReturn && $('#list-books') && !$('#detail').classList.contains('hidden')) openList(listReturn.kind, listReturn.name, true);
+    renderSearch();
+    $('#select-bar').classList.toggle('hidden', !sel);
+    document.body.classList.toggle('selecting', !!sel);
+    if (!sel) return;
+    const n = sel.ids.size;
+    $('#sel-delete').textContent = n ? `${n}종 삭제` : '삭제';
+    $('#sel-delete').disabled = !n;
+    const all = sel.visible && sel.visible.length && sel.visible.every(id => sel.ids.has(id));
+    $('#sel-all').textContent = all ? '전체 해제' : '전체 선택';
+  }
+  function startSelect(scope) { sel = { scope, ids: new Set(), visible: [] }; redrawSelect(); }
+  function endSelect() { if (!sel) return; sel = null; redrawSelect(); }
+  function togglePick(id) { sel.ids.has(id) ? sel.ids.delete(id) : sel.ids.add(id); redrawSelect(); }
+
+  $('#sel-cancel').onclick = endSelect;
+  $('#sel-all').onclick = () => {
+    const all = sel.visible.every(id => sel.ids.has(id));
+    sel.visible.forEach(id => all ? sel.ids.delete(id) : sel.ids.add(id));
+    redrawSelect();
+  };
+  $('#sel-delete').onclick = async () => {
+    const ids = [...sel.ids];
+    const picked = books.filter(b => sel.ids.has(b.id));
+    const names = picked.slice(0, 5).map(b => `· ${b.title}`).join('\n') + (picked.length > 5 ? `\n… 외 ${picked.length - 5}권` : '');
+    const copies = totalCopies(picked);
+    if (!confirm(`${picked.length}종${copies > picked.length ? `(보유 ${copies}권 전부)` : ''}을 삭제할까요? 되돌릴 수 없어요.\n\n${names}`)) return;
+    const btn = $('#sel-delete'); btn.disabled = true; btn.textContent = '삭제 중…';
+    try {
+      const { ids: gone } = await api('bulkDelete', { ids });
+      const goneSet = new Set(gone);
+      books = books.filter(b => !goneSet.has(b.id)); save(LS.books, books);
+      const scope = sel.scope;
+      sel = null;
+      renderAll(); redrawSelect();
+      if (scope === 'list' && listReturn) openList(listReturn.kind, listReturn.name);
+      toast(`${gone.length}종을 삭제했어요`);
+    } catch (e) { toast(e.message); redrawSelect(); }
+  };
   $('#detail-close').onclick = closeDetail;
   $('#detail').addEventListener('click', e => { if (e.target.id === 'detail') closeDetail(); });
 

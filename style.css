@@ -145,3 +145,18 @@ textarea { width: 100%; font-size: 14px; font-family: ui-monospace, Menlo, monos
 .uncat-list .info { min-width: 0; }
 .uncat-list input { padding: 9px 10px; font-size: 16px; }
 .uncat-list .saved { color: var(--accent); font-weight: 700; text-align: center; }
+
+/* 여러 권 선택 · 삭제 */
+.list-tools { display: flex; justify-content: space-between; align-items: center; min-height: 32px; margin: 4px 0; }
+#search-tools { justify-content: flex-end; }
+button.link { border: 0; background: none; color: var(--accent); font-size: 16px; font-weight: 600; padding: 6px 2px; }
+.pick { width: 24px; height: 24px; border-radius: 50%; border: 2px solid #c9c2b6; flex: none; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #fff; }
+.book-list li.picked { background: #eef5f0; }
+.book-list li.picked .pick { background: var(--accent); border-color: var(--accent); }
+.select-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 25; display: flex; gap: 8px; padding: 10px 12px calc(env(safe-area-inset-bottom) + 10px); background: rgba(255,255,255,.97); border-top: 1px solid var(--line); }
+.select-bar button { margin: 0; padding: 13px 6px; font-size: 16px; }
+.select-bar #sel-delete { flex: 1.4; }
+.select-bar .secondary { flex: 1; }
+button.danger-solid { border: 0; border-radius: 12px; font-weight: 600; background: var(--no); color: #fff; }
+button.danger-solid:disabled { opacity: .4; }
+body.selecting main, body.selecting .sheet-body { padding-bottom: calc(env(safe-area-inset-bottom) + 110px); }

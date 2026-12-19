@@ -1,5 +1,5 @@
 /**
- * 우리 집 서재 앱 - Apps Script 백엔드 (1~7단계: list / add / update / delete / lookupIsbn / searchBook / bulkAdd / renameCategory / mergeCategory)
+ * 우리 집 서재 앱 - Apps Script 백엔드 (1~7단계: list / add / update / delete / lookupIsbn / searchBook / bulkAdd / renameCategory / mergeCategory / bulkDelete)
  *
  * 이 코드는 구글 시트의 [확장 프로그램 > Apps Script]에 붙여 넣어 사용합니다.
  * 접속 키와 API 키는 코드에 쓰지 말고 [프로젝트 설정 > 스크립트 속성]에 저장하세요.
@@ -34,6 +34,7 @@ function doPost(e) {
       case 'add':    return json_({ ok: true, book: withLock_(() => addBook_(req.book, req.user)) });
       case 'update': return json_({ ok: true, book: withLock_(() => updateBook_(req.id, req.fields)) });
       case 'delete': return json_({ ok: true, id: withLock_(() => deleteBook_(req.id)) });
+      case 'bulkDelete': return json_({ ok: true, ids: withLock_(() => bulkDelete_(req.ids)) });
       case 'lookupIsbn': return json_(Object.assign({ ok: true }, lookupIsbn_(req.isbn)));
       case 'searchBook': return json_({ ok: true, results: searchBooks_(req.items || [req]) });
       case 'bulkAdd':    return json_({ ok: true, books: withLock_(() => bulkAdd_(req.books, req.user)) });
@@ -417,6 +418,24 @@ function cleanAuthors_(a) {
     if (name && names.indexOf(name) < 0) names.push(name);
   });
   return names.join(' · ');
+}
+
+/** 여러 권을 한 번에 삭제. 붙어 있는 줄은 묶어서 아래쪽부터 지웁니다. 지운 id 목록을 돌려줍니다. */
+function bulkDelete_(ids) {
+  const want = {};
+  (ids || []).forEach(id => { if (id) want[String(id)] = true; });
+  if (!Object.keys(want).length) throw new Error('삭제할 책을 고르세요.');
+  const sheet = getSheet_();
+  const rows = readAll_(sheet);
+  const rowNums = [];
+  rows.forEach((r, i) => { if (want[r[0]]) rowNums.push(i + 2); });
+  for (let k = rowNums.length - 1; k >= 0;) {
+    let end = rowNums[k], start = end;
+    while (k > 0 && rowNums[k - 1] === start - 1) { k--; start--; }
+    sheet.deleteRows(start, end - start + 1);
+    k--;
+  }
+  return rows.filter(r => want[r[0]]).map(r => r[0]);
 }
 
 function withLock_(fn) {
